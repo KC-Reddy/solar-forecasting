@@ -1,0 +1,15 @@
+venv/
+.claude/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/raw/*.json
+data/processed/*.csv
+data/processed/*.json
+results/figures/*.png
+results/metrics/*.json
+results/pipeline.log
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
