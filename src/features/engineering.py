@@ -18,9 +18,11 @@ before "today" (day *t*):
   * lag features use ``shift(k)`` for ``k >= 1``, i.e. strictly past days.
   * rolling means use only current and past observations (pandas
     ``rolling`` never looks ahead).
-  * the target uses ``shift(-1)`` — the ONLY forward-looking operation in
-    the entire module, applied exclusively to the label column.
-No feature is ever computed with a negative (future-looking) shift.
+  * theoretical clear-sky irradiance depends only on the calendar date and the
+    site, never on any observation, so tomorrow's value is known today.
+  * the target uses ``shift(-1)`` — the ONLY forward-looking operation applied
+    to observed data, and it is applied exclusively to the label column and to
+    the post-hoc condition metadata (which is never a model input).
 """
 
 from typing import Any
@@ -34,6 +36,14 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 
 TARGET_NAME = "target_next_day_irradiance"
+GCS_TODAY = "GCS_THEORY_today"
+GCS_NEXT_DAY = "GCS_THEORY_next_day"
+
+# Post-hoc condition metadata: target-day values used only to stratify the
+# evaluation (evaluation/conditions.py), never as model inputs.
+CONDITION_KT = "target_day_condition_kt"
+CONDITION_CLOUD = "target_day_cloud_amt"
+CONDITION_AOD = "target_day_aod"
 
 
 def create_target(df: pd.DataFrame, target_column: str, horizon_days: int) -> pd.Series:
@@ -137,6 +147,84 @@ def create_cyclical_seasonal_features(df: pd.DataFrame, period_length: float = 3
     )
 
 
+def theoretical_clearsky_daily(
+    dates: pd.DatetimeIndex,
+    latitude: float,
+    longitude: float,
+    altitude_m: float,
+    model: str = "ineichen",
+    step_minutes: int = 10,
+) -> pd.Series:
+    """Daily theoretical clear-sky irradiance from pvlib, in kWh/m2/day.
+
+    The model sees only the date and the site, so the result contains no
+    information about the weather on any day. Each calendar day is integrated
+    over its local solar day: the 24 hours starting at local solar midnight,
+    which is offset from UTC midnight by ``longitude / 15`` hours. This matches
+    NASA POWER's daily-mean convention closely enough for a ratio-based
+    reference.
+
+    Args:
+        dates: Days to compute (DatetimeIndex, midnight timestamps).
+        latitude: Site latitude in degrees north.
+        longitude: Site longitude in degrees east.
+        altitude_m: Site altitude in metres.
+        model: pvlib clear-sky model name (default "ineichen", which uses a
+            climatological Linke turbidity table bundled with pvlib).
+        step_minutes: Integration time step in minutes.
+
+    Returns:
+        Series indexed by ``dates`` with clear-sky global horizontal
+        irradiance integrated over the day (kWh/m2/day).
+    """
+    import pvlib
+
+    steps_per_day = int(24 * 60 / step_minutes)
+    minute_offsets = pd.to_timedelta(np.arange(steps_per_day) * step_minutes, unit="m")
+    solar_offset = pd.Timedelta(hours=longitude / 15.0)
+
+    day_starts = pd.DatetimeIndex(dates).normalize()
+    all_times = (day_starts.values[:, None] + minute_offsets.values[None, :]).ravel()
+    all_times = pd.DatetimeIndex(all_times) - solar_offset
+    all_times = all_times.tz_localize("UTC")
+
+    site = pvlib.location.Location(latitude, longitude, altitude=altitude_m)
+    ghi = site.get_clearsky(all_times, model=model)["ghi"].to_numpy()
+    daily_kwh = ghi.reshape(len(day_starts), steps_per_day).sum(axis=1) * (step_minutes / 60.0) / 1000.0
+    return pd.Series(daily_kwh, index=day_starts, name="GCS_THEORY")
+
+
+def create_theoretical_clearsky_features(
+    df: pd.DataFrame, location_cfg: dict[str, Any], clearsky_cfg: dict[str, Any]
+) -> pd.DataFrame:
+    """Theoretical clear-sky irradiance for today and for tomorrow.
+
+    Both columns are deterministic functions of the calendar date, so using
+    tomorrow's value as a feature at forecast time is leakage-free: it is the
+    same kind of information as the day-of-year encoding.
+
+    Args:
+        df: Source data frame with a daily DatetimeIndex.
+        location_cfg: ``location`` block of config.yaml.
+        clearsky_cfg: ``features.theoretical_clearsky`` block of config.yaml.
+
+    Returns:
+        DataFrame with ``GCS_THEORY_today`` and ``GCS_THEORY_next_day``.
+    """
+    extended = df.index.append(pd.DatetimeIndex([df.index[-1] + pd.Timedelta(days=1)]))
+    gcs = theoretical_clearsky_daily(
+        extended,
+        latitude=location_cfg["latitude"],
+        longitude=location_cfg["longitude"],
+        altitude_m=location_cfg.get("altitude_m", 0.0),
+        model=clearsky_cfg.get("model", "ineichen"),
+        step_minutes=clearsky_cfg.get("step_minutes", 10),
+    )
+    today = gcs.loc[df.index]
+    next_day = pd.Series(gcs.shift(-1).loc[df.index].to_numpy(), index=df.index)
+    return pd.DataFrame({GCS_TODAY: today.to_numpy(), GCS_NEXT_DAY: next_day.to_numpy()}, index=df.index)
+
+
 def build_feature_set(df: pd.DataFrame, config: dict[str, Any]) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     """Assemble the full leakage-safe feature matrix and target vector.
 
@@ -149,12 +237,13 @@ def build_feature_set(df: pd.DataFrame, config: dict[str, Any]) -> tuple[pd.Data
           * X: feature matrix (rows with any NaN from warm-up lags/rolling
             windows or a missing final-day target are dropped)
           * y: target vector aligned to X's index
-          * full_df: X, y, and the original raw columns concatenated
-            (index-aligned, NaN rows dropped) — useful for correlation
-            heatmaps and condition breakdowns that need raw columns like
-            ALLSKY_KT alongside engineered features.
+          * full_df: X, y, the target-day condition metadata and the original
+            raw columns concatenated (index-aligned, NaN rows dropped) — used
+            for correlation heatmaps and condition breakdowns that need raw
+            columns like ALLSKY_KT alongside engineered features.
     """
     feat_cfg = config["features"]
+    horizon = feat_cfg["target_horizon_days"]
     df = df.sort_index()
 
     today_features = df.copy()
@@ -176,18 +265,29 @@ def build_feature_set(df: pd.DataFrame, config: dict[str, Any]) -> tuple[pd.Data
             df, feat_cfg["cyclical_encoding"]["period_length"]
         )
 
-    target = create_target(df, feat_cfg["target_column"], feat_cfg["target_horizon_days"])
+    clearsky_df = pd.DataFrame(index=df.index)
+    clearsky_cfg = feat_cfg.get("theoretical_clearsky", {})
+    if clearsky_cfg.get("enabled", False):
+        clearsky_df = create_theoretical_clearsky_features(df, config["location"], clearsky_cfg)
 
-    # Not a model feature (would leak tomorrow's sky condition into training)
-    # — kept purely as metadata so evaluation/conditions.py can classify each
-    # test day as clear-sky vs. cloudy based on the *actual* outcome day.
+    target = create_target(df, feat_cfg["target_column"], horizon)
+
+    # Not model features (they would leak tomorrow's sky condition into
+    # training) — kept purely as metadata so evaluation/conditions.py can
+    # classify each test day from the *actual* outcome day.
     clear_sky_col = config.get("evaluation", {}).get("clear_sky_column", "ALLSKY_KT")
-    target_day_condition = df[clear_sky_col].shift(-feat_cfg["target_horizon_days"])
-    target_day_condition.name = "target_day_condition_kt"
+    metadata = {CONDITION_KT: df[clear_sky_col].shift(-horizon)}
+    if "CLOUD_AMT" in df.columns:
+        metadata[CONDITION_CLOUD] = df["CLOUD_AMT"].shift(-horizon)
+    if "AOD_55" in df.columns:
+        metadata[CONDITION_AOD] = df["AOD_55"].shift(-horizon)
+    metadata_df = pd.DataFrame(metadata, index=df.index)
 
-    feature_matrix = pd.concat([today_features, lag_df, rolling_df, cyclical_df], axis=1)
+    feature_matrix = pd.concat(
+        [today_features, lag_df, rolling_df, cyclical_df, clearsky_df], axis=1
+    )
 
-    combined = pd.concat([feature_matrix, target, target_day_condition], axis=1)
+    combined = pd.concat([feature_matrix, target, metadata_df], axis=1)
     n_before = len(combined)
     combined = combined.dropna()
     n_after = len(combined)
@@ -197,11 +297,11 @@ def build_feature_set(df: pd.DataFrame, config: dict[str, Any]) -> tuple[pd.Data
         n_before, n_after, n_before - n_after,
     )
 
-    X = combined.drop(columns=[TARGET_NAME, "target_day_condition_kt"])
+    X = combined.drop(columns=[TARGET_NAME, *metadata_df.columns])
     y = combined[TARGET_NAME]
 
     full_df = pd.concat(
-        [X, y, combined["target_day_condition_kt"], df.loc[combined.index]], axis=1
+        [X, y, combined[list(metadata_df.columns)], df.loc[combined.index]], axis=1
     )
     full_df = full_df.loc[:, ~full_df.columns.duplicated()]
 

@@ -16,13 +16,6 @@ from src.data.validate import (
 
 @pytest.fixture
 def isolated_project_root(tmp_path, monkeypatch):
-    """Redirect resolve_path() output to a throwaway directory.
-
-    resolve_path() resolves relative to the real project root regardless of
-    cwd (so main.py works from any invocation directory), so tests must
-    patch PROJECT_ROOT itself rather than monkeypatch.chdir() to avoid
-    writing test artifacts into the real data/processed/ directory.
-    """
     monkeypatch.setattr(config_module, "PROJECT_ROOT", tmp_path)
     (tmp_path / "data" / "processed").mkdir(parents=True)
     return tmp_path
@@ -49,9 +42,8 @@ def test_check_missing_values_counts_nans(synthetic_daily_df):
 
 def test_check_physical_ranges_flags_out_of_bounds(synthetic_daily_df):
     df = synthetic_daily_df.copy()
-    df.loc[df.index[0], "RH2M"] = 150.0  # impossible relative humidity
-    df.loc[df.index[1], "ALLSKY_SFC_SW_DWN"] = -10.0  # impossible negative irradiance
-
+    df.loc[df.index[0], "RH2M"] = 150.0
+    df.loc[df.index[1], "ALLSKY_SFC_SW_DWN"] = -10.0
     ranges = {
         "RH2M": {"min": 0, "max": 100},
         "ALLSKY_SFC_SW_DWN": {"min": 0, "max": 550},
@@ -73,13 +65,9 @@ def test_check_physical_ranges_no_violations_on_clean_data(synthetic_daily_df):
 
 def test_validate_data_raises_when_missingness_too_high(synthetic_daily_df, base_config, isolated_project_root):
     df = synthetic_daily_df.copy()
-    # Overall missing fraction is averaged across ALL columns, so wipe out
-    # half of three of the six columns to push the overall fraction to 25%
-    # (> the 15% max_allowed_missing_fraction in base_config).
     half = len(df) // 2
     for col in ("T2M", "RH2M", "WS2M"):
         df.loc[df.index[:half], col] = np.nan
-
     with pytest.raises(DataValidationError):
         validate_data(df, base_config)
 

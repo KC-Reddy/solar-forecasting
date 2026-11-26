@@ -8,8 +8,13 @@ data/processed/*.csv
 data/processed/*.json
 results/figures/*.png
 results/metrics/*.json
+results/metrics/*.csv
 results/pipeline.log
 *.egg-info/
 .ipynb_checkpoints/
 .vscode/
 .idea/
+# v1: experiment outputs (config/experiments/*.yaml write here)
+data/raw/exp_*/
+data/processed/exp_*/
+results/exp_*/

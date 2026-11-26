@@ -74,22 +74,58 @@ class XGBoostForecaster:
         )
 
 
-def build_models(config: dict[str, Any]) -> dict[str, Any]:
-    """Instantiate all configured models (baseline + learned models).
+LEARNED_MODEL_CLASSES = {
+    "RandomForest": RandomForestForecaster,
+    "XGBoost": XGBoostForecaster,
+}
+LEARNED_MODEL_CONFIG_KEYS = {"RandomForest": "random_forest", "XGBoost": "xgboost"}
+
+
+def build_learned_model(name: str, params: dict[str, Any], seed: int) -> Any:
+    """Instantiate one learned model by name with explicit parameters.
+
+    Args:
+        name: "RandomForest" or "XGBoost".
+        params: Hyperparameters passed to the underlying estimator.
+        seed: Random seed.
+
+    Returns:
+        A fresh, unfit forecaster instance.
+    """
+    return LEARNED_MODEL_CLASSES[name](params, seed)
+
+
+def build_models(config: dict[str, Any], include_baselines: bool = True) -> dict[str, Any]:
+    """Instantiate all configured models (baselines + learned models).
 
     Args:
         config: Full pipeline configuration.
+        include_baselines: If False, return only the learned models (used by
+            feature ablation, where baseline columns may be removed).
 
     Returns:
-        Dict mapping model name -> fresh (unfit) model instance.
+        Dict mapping model name -> fresh (unfit) model instance. The v0 keys
+        ("Persistence", "RandomForest", "XGBoost") are unchanged; v1 adds
+        "SmartPersistence" and "Climatology" when theoretical clear-sky
+        features are enabled.
     """
-    from src.models.baseline import NaivePersistenceBaseline
+    from src.models.baseline import (
+        ClimatologyBaseline,
+        NaivePersistenceBaseline,
+        SmartPersistenceBaseline,
+    )
 
     seed = config["random_seed"]
     models_cfg = config["models"]
 
-    return {
-        "Persistence": NaivePersistenceBaseline(),
-        "RandomForest": RandomForestForecaster(models_cfg["random_forest"], seed),
-        "XGBoost": XGBoostForecaster(models_cfg["xgboost"], seed),
-    }
+    models: dict[str, Any] = {}
+    if include_baselines:
+        models["Persistence"] = NaivePersistenceBaseline()
+        if config["features"].get("theoretical_clearsky", {}).get("enabled", False):
+            models["SmartPersistence"] = SmartPersistenceBaseline()
+        models["Climatology"] = ClimatologyBaseline(
+            window_days=models_cfg.get("climatology", {}).get("window_days", 7)
+        )
+    models["RandomForest"] = RandomForestForecaster(models_cfg["random_forest"], seed)
+    models["XGBoost"] = XGBoostForecaster(models_cfg["xgboost"], seed)
+    return models

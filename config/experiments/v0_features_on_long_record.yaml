@@ -1,0 +1,149 @@
+# v0 feature set on the 2001-2024 record with expanding-year CV.
+# Compared with the main run this isolates the effect of the longer record.
+random_seed: 42
+location:
+  name: Muscat, Oman
+  latitude: 23.533
+  longitude: 58.5922
+  altitude_m: 10
+data:
+  start_date: '20010101'
+  end_date: '20241231'
+  community: RE
+  base_url: https://power.larc.nasa.gov/api/temporal/daily/point
+  parameters:
+  - ALLSKY_SFC_SW_DWN
+  - CLRSKY_SFC_SW_DWN
+  - ALLSKY_KT
+  - T2M
+  - RH2M
+  - WS2M
+  cloud_parameter_candidates:
+  - CLOUD_AMT
+  - CLD_AMT
+  fill_value: -999
+  request_timeout_seconds: 120
+  max_retries: 3
+  backoff_factor: 2.0
+  raw_cache_path: data/raw/exp_v0feat_long/nasa_power_raw.json
+  processed_csv_path: data/processed/exp_v0feat_long/solar_daily.csv
+validation:
+  expected_columns:
+  - ALLSKY_SFC_SW_DWN
+  - CLRSKY_SFC_SW_DWN
+  - ALLSKY_KT
+  - T2M
+  - RH2M
+  - WS2M
+  physical_ranges:
+    ALLSKY_SFC_SW_DWN:
+      min: 0
+      max: 12
+    CLRSKY_SFC_SW_DWN:
+      min: 0
+      max: 12
+    ALLSKY_KT:
+      min: 0
+      max: 1.1
+    RH2M:
+      min: 0
+      max: 100
+    WS2M:
+      min: 0
+      max: 60
+    T2M:
+      min: -40
+      max: 60
+  max_allowed_missing_fraction: 0.15
+  validation_report_path: data/processed/exp_v0feat_long/validation_report.json
+features:
+  target_column: ALLSKY_SFC_SW_DWN
+  target_horizon_days: 1
+  lag_features:
+    columns:
+    - ALLSKY_SFC_SW_DWN
+    - CLRSKY_SFC_SW_DWN
+    - ALLSKY_KT
+    - T2M
+    - RH2M
+    - WS2M
+    lags:
+    - 1
+    - 2
+    - 3
+  rolling_features:
+    columns:
+    - ALLSKY_KT
+    - ALLSKY_SFC_SW_DWN
+    windows:
+    - 3
+    - 7
+    statistic: mean
+  cyclical_encoding:
+    enabled: true
+    period_column: day_of_year
+    period_length: 365.25
+  theoretical_clearsky:
+    enabled: false
+  engineered_csv_path: data/processed/exp_v0feat_long/solar_features.csv
+models:
+  baseline:
+    type: naive_persistence
+  climatology:
+    window_days: 7
+  random_forest:
+    n_estimators: 300
+    max_depth: 8
+    min_samples_leaf: 3
+    n_jobs: -1
+  xgboost:
+    n_estimators: 400
+    max_depth: 4
+    learning_rate: 0.03
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    n_jobs: -1
+evaluation:
+  cv:
+    scheme: expanding_year
+    min_train_years: 2
+    gap_days: 0
+    n_splits: 5
+  n_splits: 5
+  bootstrap_iterations: 2000
+  bootstrap_confidence_level: 0.95
+  bootstrap_block_length_days: 14
+  dm_hac_lags: 7
+  reference_models:
+  - Persistence
+  - Climatology
+  primary_reference: Persistence
+  metrics_output_path: results/exp_v0feat_long/metrics/cv_metrics.json
+  condition_output_path: results/exp_v0feat_long/metrics/condition_breakdown.json
+  clear_sky_kt_threshold: 0.65
+  clear_sky_column: ALLSKY_KT
+  sky_classes:
+    cloud_threshold_pct: 50.0
+    aod_threshold: 0.6
+    sensitivity:
+      cloud_threshold_pct:
+      - 50.0
+      aod_threshold:
+      - 0.6
+tuning:
+  enabled: false
+ablation:
+  enabled: false
+shap:
+  enabled: false
+visualization:
+  figures_dir: results/exp_v0feat_long/figures
+  dpi: 300
+  style: seaborn-v0_8-whitegrid
+  figsize_default:
+  - 10
+  - 6
+logging:
+  level: INFO
+  log_file: results/exp_v0feat_long/pipeline.log

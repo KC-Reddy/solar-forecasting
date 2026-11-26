@@ -254,8 +254,38 @@ def _parse_power_payload(payload: dict[str, Any], fill_value: int) -> pd.DataFra
     return df
 
 
+def _cache_matches_config(df: pd.DataFrame, config: dict[str, Any]) -> bool:
+    """Check that a cached processed CSV still matches the configured request.
+
+    v1: without this check, changing ``data.start_date``, ``data.end_date`` or
+    ``data.parameters`` in config.yaml would silently keep using an old cached
+    CSV (for example the v0 2023-2024 file).
+
+    Args:
+        df: Cached processed data frame.
+        config: Full pipeline configuration.
+
+    Returns:
+        True if the cache covers the configured dates and parameters.
+    """
+    data_cfg = config["data"]
+    wanted_start = pd.Timestamp(data_cfg["start_date"])
+    wanted_end = pd.Timestamp(data_cfg["end_date"])
+    missing_columns = [p for p in data_cfg["parameters"] if p not in df.columns]
+    if missing_columns:
+        logger.info("Cache is missing configured parameters %s", missing_columns)
+        return False
+    if df.index.min() != wanted_start or df.index.max() != wanted_end:
+        logger.info(
+            "Cache covers %s to %s but config asks for %s to %s",
+            df.index.min().date(), df.index.max().date(), wanted_start.date(), wanted_end.date(),
+        )
+        return False
+    return True
+
+
 def load_or_fetch(config: dict[str, Any], force_refetch: bool = False) -> pd.DataFrame:
-    """Load cached processed data if present, else fetch fresh from the API.
+    """Load cached processed data if present and current, else fetch fresh.
 
     Args:
         config: Full pipeline configuration.
@@ -269,6 +299,8 @@ def load_or_fetch(config: dict[str, Any], force_refetch: bool = False) -> pd.Dat
     if processed_path.exists() and not force_refetch:
         logger.info("Loading cached processed data from %s", processed_path)
         df = pd.read_csv(processed_path, index_col="date", parse_dates=True)
-        return df
+        if _cache_matches_config(df, config):
+            return df
+        logger.info("Cached data does not match config.yaml; fetching fresh data")
 
     return fetch_nasa_power_data(config)
