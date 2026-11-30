@@ -2,7 +2,7 @@
 
 Project: Satellite-Informed Machine Learning for Next-Day Solar Irradiance Forecasting in Oman (GUtech SEED 2027).
 Site: Muscat (23.5330 N, 58.5922 E). Data: NASA POWER daily, 2001-01-01 to 2024-12-31.
-All numbers in this file come from code run in this session. Where a number is not reproduced, it is marked unverified.
+All numbers in this file come from the pipeline runs recorded in results/. Where a number is not reproduced, it is marked unverified.
 
 ## The idea in one analogy
 
@@ -128,7 +128,7 @@ Cloud and water vapour are the groups that help both models. Several groups do n
 
 ## Caveats
 
-1. The v0 snapshot used for the unchanged rerun was rebuilt by hand from the GitHub connector, because cloning failed. Docstrings are condensed and plots are omitted. Run the real v0 tag on your laptop to confirm.
+1. The v0 rerun used a reconstructed snapshot of the v0 code (docstrings condensed, plots omitted). Re-run the original v0 commit (0a88301) to confirm.
 2. The XGBoost p-value in the v0 README (0.3994) does not reproduce here (0.4409 with pinned library versions). This is unverified and may come from library or hardware differences. It does not change the conclusion.
 3. The claim that the longer record drives the gain rests on the four-way experiment above. It is an attribution by comparison, not a proof.
 4. NASA POWER is a satellite and reanalysis product, not ground truth. Nothing here uses Shams data. The skill numbers describe forecasting the NASA POWER series.
